@@ -37,6 +37,14 @@ paths2openscad
 >   that renders nothing; command output in error messages is text,
 >   not `b'...'`.
 >
+> Commands (view, convert to STL, post processing) get each file name
+> as one literal argument, quoted for the platform, whatever quotes the
+> command template uses: an apostrophe, a space, `$` or a backtick in a
+> file name is no longer read by the shell. A plain program with
+> arguments runs without a shell. On Windows a name with `"` or `%` is
+> refused. A command ending in `&` (the slicer) is started detached, so
+> Inkscape no longer waits until the slicer is closed.
+>
 > Tests: `python3 -m pytest tests/` (needs inkex 1.4; the STL checks
 > also need `openscad`). Install: `dev/install.sh` symlinks
 > `paths2openscad.inx` and `paths2openscad.py` into

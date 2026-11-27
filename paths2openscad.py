@@ -127,6 +127,7 @@ import time
 import tempfile
 import gettext
 import unicodedata
+import shlex
 
 VERSION = "0.27"  # CAUTION: Keep in sync with all *.inx files
 DEFAULT_WIDTH = 100
@@ -184,6 +185,121 @@ def IsProcessRunning(pid):
             return True
         except OSError:
             return False
+
+
+# Shell words: quoted strings and runs of other non-blank characters.
+SHELL_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+PLACEHOLDER = re.compile(r"\{(NAME|SCAD|STL)\}")
+# Characters that need a shell: pipes, redirection, variables, globs...
+SHELL_SYNTAX = re.compile(r"[|&;<>()$`\\*?\[\]~!#]")
+
+
+def isWindows():
+    return sys.platform.lower().startswith("win")
+
+
+def quoteArg(value, windows=None):
+    """value quoted as one argument for the platform's shell."""
+    if windows is None:
+        windows = isWindows()
+    if windows:
+        # cmd.exe has no escape for " inside double quotes, and expands
+        # %VAR% even there.
+        if '"' in value or "%" in value:
+            raise ValueError(
+                'The file name {} contains " or %, which cannot be passed '
+                "safely to a command on Windows.".format(value)
+            )
+        return '"%s"' % value
+    return shlex.quote(value)
+
+
+def fillCommand(template, names, windows=None):
+    """
+    Fill the placeholders ({NAME}, {SCAD}, {STL}) of a command template.
+
+    Each shell word holding a placeholder becomes its value quoted for
+    the platform. Quotes the template put in that word are dropped first
+    (old templates used '{NAME}.scad', new ones "{NAME}.scad"), so a file
+    name with an apostrophe, a space, $ or a backtick stays one literal
+    argument. A trailing '&' means: run in the background.
+
+    Returns (command, use_shell, background). use_shell is False when the
+    template is a plain program with arguments (no pipes, redirection,
+    variables, ...); such a command then runs without any shell (except
+    on Windows, where it always goes through the shell as before).
+    """
+    if windows is None:
+        windows = isWindows()
+    cmd = template.strip()
+    background = cmd.endswith("&") and not cmd.endswith("&&")
+    if background:
+        cmd = cmd[:-1].rstrip()
+    plain = [True]
+
+    def word(m):
+        w = m.group(0)
+        if PLACEHOLDER.search(w):
+            bare = w.replace('"', "").replace("'", "")
+            value = PLACEHOLDER.sub(lambda p: names.get(p.group(1), p.group(0)), bare)
+            return quoteArg(value, windows)
+        # text in single quotes is literal; anywhere else ($, backticks
+        # even in double quotes) it may need the shell
+        if SHELL_SYNTAX.search(re.sub(r"'[^']*'", "", w)):
+            plain[0] = False
+        return w
+
+    cmd = SHELL_WORD.sub(word, cmd)
+    return cmd, windows or not plain[0], background
+
+
+def runCommand(cmd, use_shell, background=False):
+    """
+    Run cmd as made by fillCommand.
+
+    In the background it is detached: no pipes (output to /dev/null), its
+    own session, and not waited for. So the extension returns at once and
+    the program does not hold Inkscape's output pipe open (a slicer
+    started with '&' used to keep Inkscape waiting until it was closed).
+    Returns the Popen object.
+
+    In the foreground the output goes to temporary files rather than
+    pipes, so a program the command starts in the background cannot keep
+    us waiting either. Returns (proc, stdout, stderr), output as bytes.
+    """
+    import subprocess
+
+    args = cmd if use_shell else shlex.split(cmd)
+    if background:
+        kw = {}
+        if isWindows():
+            kw["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+        else:
+            kw["start_new_session"] = True
+        try:
+            return subprocess.Popen(
+                args,
+                shell=use_shell,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **kw
+            )
+        except OSError as e:
+            raise OSError("%s failed: errno=%s %s" % (cmd, e.errno, e.strerror))
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen(
+                args, shell=use_shell, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+            )
+        except OSError as e:
+            return None, b"", ("%s failed: errno=%s %s" % (cmd, e.errno, e.strerror)).encode()
+        proc.wait()
+        out.seek(0)
+        err.seek(0)
+        return proc, out.read(), err.read()
 
 
 def pointInBBox(pt, bbox):
@@ -1391,16 +1507,18 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
         if self.options.scadview == "true":
             pidfile = os.path.join(tempfile.gettempdir(), "paths2openscad.pid")
             running = False
-            cmd = self.options.scadviewcmd.format(
-                **{"SCAD": scad_fname, "NAME": self.basename}
-            )
+            try:
+                cmd, use_shell, _ = fillCommand(
+                    self.options.scadviewcmd, {"SCAD": scad_fname, "NAME": self.basename}
+                )
+            except ValueError as e:
+                inkex.errormsg(str(e))
+                cmd = None
             try:
                 with open(pidfile) as pidf:
                     m = re.match(r"(\d+)\s+(.*)", pidf.read())
                 oldpid = int(m.group(1))
                 oldcmd = m.group(2)
-                # print >> sys.stderr, "pid {1} seen in {0}".format(pidfile, oldpid)
-                # print >> sys.stderr, "cmd {0},  oldcmd {1}".format(cmd, oldcmd)
                 if cmd == oldcmd:
                     # we found a pidfile and the cmd in there is still identical.
                     # If we change the filename in the inkscape extension gui, the cmd differs, and
@@ -1411,33 +1529,21 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
                     # WARNING: too much magic here. We cannot really test, if the last assumption holds.
                     # Comment out the next line to always start a new instance of openscad.
                     running = IsProcessRunning(oldpid)
-                    # print >> sys.stderr, "running {0}".format(running)
             except Exception:
                 pass
-            if not running:
-                import subprocess
-
-                try:
-                    tty = open("/dev/tty", "w")
-                except Exception:
-                    tty = subprocess.PIPE
-                try:
-                    proc = subprocess.Popen(
-                        cmd, shell=True, stdin=tty, stdout=tty, stderr=tty
-                    )
-                except OSError as e:
-                    raise OSError("%s failed: errno=%d %s" % (cmd, e.errno, e.strerror))
+            if cmd and not running:
+                # A viewer always runs in the background, detached from
+                # Inkscape.
+                proc = runCommand(cmd, use_shell, background=True)
                 try:
                     with open(pidfile, "w") as pidf:
                         pidf.write(str(proc.pid) + "\n" + cmd + "\n")
                 except Exception:
                     pass
-            else:
-                # BUG alert:
-                # If user changes the file viewed in openscad (save with different name, re-open that name
-                #     without closing openscad, again, the still running openscad does not
-                #     pick up the changes. and we have no way to tell the difference if it did.
-                pass
+            # BUG alert:
+            # If user changes the file viewed in openscad (save with different name, re-open that name
+            #     without closing openscad, again, the still running openscad does not
+            #     pick up the changes. and we have no way to tell the difference if it did.
 
         if self.options.stlmodule == "true" and (self.options.scad2stl == "true" or self.options.stlpost == "true"):
             # The file only defines a module, so it renders nothing: no STL
@@ -1445,29 +1551,20 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
             inkex.errormsg("Only a module was written ('Only create a module'), so there is no STL to make.")
         elif self.options.scad2stl == "true" or self.options.stlpost == "true":
             stl_fname = self.basename + ".stl"
-            cmd = self.options.scad2stlcmd.format(
-                **{"SCAD": scad_fname, "STL": stl_fname, "NAME": self.basename}
-            )
             try:
                 os.unlink(stl_fname)
             except Exception:
                 pass
-
-            import subprocess
-
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    shell=True,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                cmd, use_shell, background = fillCommand(
+                    self.options.scad2stlcmd,
+                    {"SCAD": scad_fname, "STL": stl_fname, "NAME": self.basename},
                 )
-            except OSError as e:
-                raise OSError(
-                    "{0} failed: errno={1} {2}".format(cmd, e.errno, e.strerror)
-                )
-            stdout, stderr = proc.communicate()
+            except ValueError as e:
+                inkex.errormsg(str(e))
+                return
+            # The conversion must finish before the STL is used.
+            proc, stdout, stderr = runCommand(cmd, use_shell, background=False)
 
             len = -1
             try:
@@ -1492,22 +1589,21 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
                     self.options.stlpost = "false"
 
             if self.options.stlpost == "true":
-                cmd = self.options.stlpostcmd.format(
-                    **{"STL": self.basename + ".stl", "NAME": self.basename}
-                )
                 try:
-                    tty = open("/dev/tty", "w")
-                except Exception:
-                    tty = subprocess.PIPE
-
-                try:
-                    proc = subprocess.Popen(
-                        cmd, shell=True, stdin=tty, stdout=tty, stderr=tty
+                    cmd, use_shell, background = fillCommand(
+                        self.options.stlpostcmd,
+                        {"STL": stl_fname, "NAME": self.basename},
                     )
-                except OSError as e:
-                    raise OSError("%s failed: errno=%d %s" % (cmd, e.errno, e.strerror))
-
-                stdout, stderr = proc.communicate()
+                except ValueError as e:
+                    inkex.errormsg(str(e))
+                    return
+                # A command ending in '&' (a slicer, say) runs detached:
+                # Inkscape does not wait for it, and it does not hold on
+                # to Inkscape's output pipe.
+                if background:
+                    runCommand(cmd, use_shell, background=True)
+                    return
+                proc, stdout, stderr = runCommand(cmd, use_shell, background=False)
                 if stdout or stderr:
                     inkex.errormsg("CMD: {}".format(cmd))
                     inkex.errormsg("= " * 24)

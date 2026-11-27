@@ -388,20 +388,108 @@ def test_module_name_is_an_openscad_identifier(tmp_path, monkeypatch):
         render_stl(scad)
 
 
+# Names a shell would act on: an apostrophe, a space, a variable and a
+# command in backticks (which must not run).
+ODD_NAMES = ["David's box", "my box", "box $HOME", "box `touch pwned`"]
+
+
 @needs_openscad
-def test_default_stl_command_with_an_apostrophe(tmp_path, monkeypatch, capsys):
-    """The default command quotes with double quotes, so a name with an
-    apostrophe works, and makes a binary STL without a size warning for
-    a plain box."""
+@pytest.mark.parametrize("stem", ODD_NAMES)
+def test_default_stl_command_with_odd_names(tmp_path, monkeypatch, capsys, stem):
+    """The default command passes the file names as plain arguments, and
+    makes a binary STL without a size warning for a plain box."""
     monkeypatch.setenv("PATH", os.path.dirname(OPENSCAD) + os.pathsep + os.environ.get("PATH", ""))
-    svg_file = tmp_path / "David's box.svg"
+    monkeypatch.chdir(tmp_path)
+    svg_file = tmp_path / (stem + ".svg")
     svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'))
     monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
     OpenSCAD().run(["--fname={NAME}.scad", "--scad2stl=true", str(svg_file)], output=io.BytesIO())
-    stl = tmp_path / "David's box.stl"
+    stl = tmp_path / (stem + ".stl")
     assert stl.exists()
     assert not stl.read_bytes().startswith(b"solid")  # binary
     assert "WARNING" not in capsys.readouterr().err
+    assert not (tmp_path / "pwned").exists()
+
+
+PY = sys.executable
+# A stand-in for the STL conversion: copies the .scad to the .stl. With
+# and without shell syntax (the ; makes it go through the shell).
+FAKE_STL_CMDS = [
+    "%s -c 'import shutil,sys\nshutil.copy(sys.argv[1], sys.argv[2])' \"{NAME}.scad\" \"{NAME}.stl\"" % PY,
+    "%s -c 'import shutil,sys; shutil.copy(sys.argv[1], sys.argv[2])' '{NAME}.scad' '{NAME}.stl' ; true" % PY,
+]
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX quoting")
+@pytest.mark.parametrize("template", FAKE_STL_CMDS, ids=["no shell", "shell"])
+@pytest.mark.parametrize("stem", ODD_NAMES)
+def test_commands_get_names_literally(tmp_path, monkeypatch, capsys, stem, template):
+    """User templates (old single quotes, new double quotes, with or
+    without shell syntax) get each file name as one literal argument."""
+    monkeypatch.chdir(tmp_path)
+    svg_file = tmp_path / (stem + ".svg")
+    svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'))
+    monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
+    OpenSCAD().run(
+        ["--fname={NAME}.scad", "--scad2stl=true", "--scad2stlcmd=" + template, str(svg_file)],
+        output=io.BytesIO(),
+    )
+    assert (tmp_path / (stem + ".stl")).read_bytes() == (tmp_path / (stem + ".scad")).read_bytes()
+    assert not (tmp_path / "pwned").exists()
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_fill_command_quoting():
+    import paths2openscad as p
+
+    names = {"NAME": "/d/it's $HOME `x`"}
+    cmd, shell, bg = p.fillCommand("cura \"{NAME}.stl\" &", names, windows=False)
+    assert bg and not shell
+    import shlex
+
+    assert shlex.split(cmd) == ["cura", "/d/it's $HOME `x`.stl"]
+    cmd, shell, bg = p.fillCommand("openscad '{NAME}.scad' | tee log", names, windows=False)
+    assert shell and not bg
+    cmd, shell, _ = p.fillCommand('openscad "{NAME}.scad"', {"NAME": "C:/my box"}, windows=True)
+    assert cmd == 'openscad "C:/my box.scad"' and shell
+    with pytest.raises(ValueError):
+        p.fillCommand("openscad {NAME}.scad", {"NAME": 'C:/a"b'}, windows=True)
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX processes")
+@pytest.mark.parametrize("shell_syntax", [False, True])
+def test_background_postprocessing_does_not_block(tmp_path, monkeypatch, shell_syntax):
+    """A post processing command ending in '&' (a slicer) is started
+    detached: the extension returns while it still runs (it used to wait
+    until the slicer was closed)."""
+    import time
+
+    monkeypatch.chdir(tmp_path)
+    svg_file = tmp_path / "box.svg"
+    svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'))
+    monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
+    slicer = "import os,sys,time\nopen(sys.argv[1] + \".pid\", \"w\").write(str(os.getpid()))\nprint(\"busy\", flush=True)\ntime.sleep(30)"
+    post = "%s -c '%s' \"{NAME}.stl\"%s &" % (PY, slicer, " ; true" if shell_syntax else "")
+    start = time.monotonic()
+    OpenSCAD().run(
+        [
+            "--fname={NAME}.scad", "--stlpost=true",
+            "--scad2stlcmd=" + FAKE_STL_CMDS[0], "--stlpostcmd=" + post, str(svg_file),
+        ],
+        output=io.BytesIO(),
+    )
+    took = time.monotonic() - start
+    pidfile = tmp_path / "box.stl.pid"
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() or not pidfile.read_text():
+        assert time.monotonic() < deadline, "the post processing command did not start"
+        time.sleep(0.05)
+    pid = int(pidfile.read_text())
+    try:
+        assert took < 10
+        os.kill(pid, 0)  # still running
+    finally:
+        os.kill(pid, 9)
 
 
 def test_module_only_makes_no_stl(tmp_path, monkeypatch, capsys):
