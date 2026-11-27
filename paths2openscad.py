@@ -1391,9 +1391,11 @@ class OpenSCAD(inkex.Effect):
             # folder (upstream issue #24). Inkscape itself turns a relative
             # name in a path parameter into one in the extension folder,
             # so such names count as relative too.
-            here = os.path.dirname(os.path.abspath(__file__))
-            ext_dirs = {here, os.path.realpath(here)}
-            if os.path.isabs(scad_fname) and os.path.dirname(scad_fname) in ext_dirs:
+            # Compare resolved paths: the folder may be reached through a
+            # symbolic link (a linked collection such as MightyScape).
+            here = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+            if (os.path.isabs(scad_fname)
+                    and os.path.realpath(os.path.dirname(scad_fname)) == here):
                 scad_fname = os.path.basename(scad_fname)
             if not os.path.isabs(scad_fname):
                 scad_fname = os.path.join(self.docdir, scad_fname)

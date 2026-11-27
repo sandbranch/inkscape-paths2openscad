@@ -353,6 +353,22 @@ def test_name_inkscape_made_absolute(tmp_path, monkeypatch):
     assert set(os.listdir(ext_dir)) == before
 
 
+def test_name_made_absolute_through_a_link(tmp_path, monkeypatch):
+    """The same when the extension folder is reached through a symbolic
+    link, as when a collection like MightyScape is linked into Inkscape's
+    extensions folder: Inkscape names the file through the link."""
+    svg_file = tmp_path / "drawing.svg"
+    svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5"/>'))
+    monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
+    ext_dir = os.path.dirname(os.path.abspath(sys.modules[OpenSCAD.__module__].__file__))
+    link = tmp_path / "linked-extensions"
+    link.symlink_to(ext_dir, target_is_directory=True)
+    before = set(os.listdir(ext_dir))
+    OpenSCAD().run(["--fname=%s" % os.path.join(str(link), "{NAME}.scad"), str(svg_file)], output=io.BytesIO())
+    assert (tmp_path / "drawing.scad").exists()
+    assert set(os.listdir(ext_dir)) == before
+
+
 def test_cli_defaults_match_inx():
     """Defaults used without the .inx (command line) are those of the .inx."""
     ext = OpenSCAD()
