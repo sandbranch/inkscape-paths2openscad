@@ -124,9 +124,9 @@ from inkex.transforms import Transform
 import math
 import re
 import time
-import string
 import tempfile
 import gettext
+import unicodedata
 
 VERSION = "0.27"  # CAUTION: Keep in sync with all *.inx files
 DEFAULT_WIDTH = 100
@@ -149,9 +149,12 @@ RE_AUTO_ZOFFSET_DESC = re.compile(
 DESC_TAGS = ["desc", inkex.addNS("desc", "svg")]
 
 # CAUTION: keep these defaults in sync with paths2openscad.inx
-INX_SCADVIEW = os.getenv("INX_SCADVIEW", "openscad '{NAME}.scad'")
-INX_SCAD2STL = os.getenv("INX_SCAD2STL", "openscad '{NAME}.scad' -o '{NAME}.stl'")
-INX_STL_POSTPROCESSING = os.getenv("INX_STL_POSTPROCESSING", "cura '{NAME}.stl' &")
+# Double quotes work in the Windows shell too, and with an apostrophe in
+# the file name; binary STL (OpenSCAD 2021.01 and later) is about half the
+# size. Both from MightyScape's copy by Mario Voigt.
+INX_SCADVIEW = os.getenv("INX_SCADVIEW", 'openscad "{NAME}.scad"')
+INX_SCAD2STL = os.getenv("INX_SCAD2STL", 'openscad "{NAME}.scad" --export-format binstl -o "{NAME}.stl"')
+INX_STL_POSTPROCESSING = os.getenv("INX_STL_POSTPROCESSING", 'cura "{NAME}.stl" &')
 
 
 def IsProcessRunning(pid):
@@ -307,6 +310,28 @@ def polyInPoly(poly1, bbox1, poly2, bbox2):
     # Looks like poly1 is contained on or in Poly2
 
     return True
+
+
+def scadIdentifier(name):
+    """
+    name as an OpenSCAD identifier. OpenSCAD only takes ASCII letters,
+    digits and underscores (a module named after "Tür.svg" is a syntax
+    error), so umlauts become ae, oe, ue (as in MightyScape's copy by Mario
+    Voigt), other accented letters lose their accents and everything else
+    becomes an underscore.
+    """
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("Ä", "Ae"), ("Ö", "Oe"), ("Ü", "Ue"), ("ß", "ss")):
+        name = name.replace(a, b)
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    name = re.sub("[^A-Za-z0-9_]", "_", name)
+    return name or "inkscape"
+
+
+def decoded(output):
+    """Command output (bytes from a pipe) as text for a message."""
+    if isinstance(output, bytes):
+        return output.decode("utf-8", "replace")
+    return output
 
 
 def signedArea(poly):
@@ -1331,9 +1356,7 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
 
             # Come up with a name for the module based on the file name.
             name = os.path.splitext(os.path.basename(self.options.fname))[0]
-            # Remove all punctuation except underscore.
-            badchars = string.punctuation.replace("_", "") + " "
-            name = re.sub("[" + badchars + "]", "_", name)
+            name = scadIdentifier(name)
 
             self.f.write("\nmodule %s(h)\n{\n" % name)
             mi = ""
@@ -1416,7 +1439,11 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
                 #     pick up the changes. and we have no way to tell the difference if it did.
                 pass
 
-        if self.options.scad2stl == "true" or self.options.stlpost == "true":
+        if self.options.stlmodule == "true" and (self.options.scad2stl == "true" or self.options.stlpost == "true"):
+            # The file only defines a module, so it renders nothing: no STL
+            # (MightyScape skips it too)
+            inkex.errormsg("Only a module was written ('Only create a module'), so there is no STL to make.")
+        elif self.options.scad2stl == "true" or self.options.stlpost == "true":
             stl_fname = self.basename + ".stl"
             cmd = self.options.scad2stlcmd.format(
                 **{"SCAD": scad_fname, "STL": stl_fname, "NAME": self.basename}
@@ -1447,16 +1474,19 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
                 len = os.path.getsize(stl_fname)
             except Exception:
                 pass
-            if len < 1000:
+            # less than one triangle (84 header bytes + 50 per triangle in
+            # binary STL): nothing came out. A plain box in binary STL is
+            # only 684 bytes, so the old 1000 byte limit warned on it.
+            if len < 134:
                 inkex.errormsg(
                     "CMD: {} WARNING: {} is very small: {} bytes.".format(
                         cmd, stl_fname, len
                     )
                 )
                 inkex.errormsg("= " * 24)
-                inkex.errormsg("STDOUT:\n{}".format(stdout))
+                inkex.errormsg("STDOUT:\n{}".format(decoded(stdout)))
                 inkex.errormsg("= " * 24)
-                inkex.errormsg("STDERR:\n{}".format(stderr))
+                inkex.errormsg("STDERR:\n{}".format(decoded(stderr)))
                 inkex.errormsg("= " * 24)
                 if len <= 0:  # something is wrong. better stop here
                     self.options.stlpost = "false"
@@ -1482,10 +1512,10 @@ module chamfer_sphere(rad=chamfer, res=chamfer_fn)
                     inkex.errormsg("CMD: {}".format(cmd))
                     inkex.errormsg("= " * 24)
                 if stdout:
-                    inkex.errormsg("STDOUT: {}".format(stdout))
+                    inkex.errormsg("STDOUT: {}".format(decoded(stdout)))
                     inkex.errormsg("= " * 24)
                 if stderr:
-                    inkex.errormsg("STDERR: {}".format(stderr))
+                    inkex.errormsg("STDERR: {}".format(decoded(stderr)))
                     inkex.errormsg("= " * 24)
 
 

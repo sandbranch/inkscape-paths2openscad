@@ -359,3 +359,68 @@ def test_cli_defaults_match_inx():
     opts = ext.arg_parser.parse_args([])
     assert opts.chamfer == 0
     assert opts.line_width_scale_perc == 100
+
+
+def test_cli_command_defaults_match_inx():
+    """The command defaults without the .inx are the .inx ones."""
+    import re as _re
+
+    opts = OpenSCAD().arg_parser.parse_args([])
+    with open(os.path.join(ROOT, "paths2openscad.inx")) as f:
+        inx = f.read().replace("&amp;", "&")
+    for name in ("scadviewcmd", "scad2stlcmd", "stlpostcmd"):
+        value = _re.search(r'name="%s"[^>]*>([^<]*)<' % name, inx).group(1)
+        assert getattr(opts, name) == value
+
+
+def test_module_name_is_an_openscad_identifier(tmp_path, monkeypatch):
+    """A drawing named with umlauts or accents gives a module OpenSCAD can
+    parse (MightyScape's copy turns umlauts into ae, oe, ue)."""
+    svg_file = tmp_path / "Tür på väg.svg"
+    svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'))
+    monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
+    OpenSCAD().run(["--fname={NAME}.scad", str(svg_file)], output=io.BytesIO())
+    scad = tmp_path / "Tür på väg.scad"
+    text = scad.read_text()
+    assert "module Tuer_pa_vaeg(h)" in text
+    assert "\nTuer_pa_vaeg(zsize);" in text
+    if OPENSCAD:
+        render_stl(scad)
+
+
+@needs_openscad
+def test_default_stl_command_with_an_apostrophe(tmp_path, monkeypatch, capsys):
+    """The default command quotes with double quotes, so a name with an
+    apostrophe works, and makes a binary STL without a size warning for
+    a plain box."""
+    monkeypatch.setenv("PATH", os.path.dirname(OPENSCAD) + os.pathsep + os.environ.get("PATH", ""))
+    svg_file = tmp_path / "David's box.svg"
+    svg_file.write_text(make_svg("mm", '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'))
+    monkeypatch.setenv("DOCUMENT_PATH", str(svg_file))
+    OpenSCAD().run(["--fname={NAME}.scad", "--scad2stl=true", str(svg_file)], output=io.BytesIO())
+    stl = tmp_path / "David's box.stl"
+    assert stl.exists()
+    assert not stl.read_bytes().startswith(b"solid")  # binary
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_module_only_makes_no_stl(tmp_path, monkeypatch, capsys):
+    """A module-only file renders nothing, so no STL command is run."""
+    body = '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'
+    marker = tmp_path / "ran"
+    ext, scad = run(
+        tmp_path, monkeypatch, make_svg("mm", body),
+        "--stlmodule=true", "--scad2stl=true", "--scad2stlcmd=touch '%s'" % marker,
+    )
+    assert scad.exists()
+    assert not marker.exists()
+    assert "no STL" in capsys.readouterr().err
+
+
+def test_command_output_is_text(tmp_path, monkeypatch, capsys):
+    """Output of a failed STL command shows as text, not as b'...'."""
+    body = '<rect id="r" x="0" y="0" width="10" height="5" style="fill:#000"/>'
+    run(tmp_path, monkeypatch, make_svg("mm", body), "--scad2stl=true", "--scad2stlcmd=echo hällo; echo oops >&2")
+    err = capsys.readouterr().err
+    assert "hällo" in err and "oops" in err
+    assert "b'" not in err

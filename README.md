@@ -25,6 +25,18 @@ paths2openscad
 > * command line defaults now match the .inx (chamfer 0, line width
 >   scale 100 %).
 >
+> From MightyScape's copy by Mario Voigt (FabLab Chemnitz):
+>
+> * a drawing named with umlauts or accents (`Tür.svg`) gave a module
+>   name OpenSCAD cannot parse; umlauts become ae, oe, ue, other
+>   accents are dropped;
+> * the default commands quote with double quotes (Windows, and names
+>   with an apostrophe) and convert to binary STL (needs OpenSCAD
+>   2021.01 or later);
+> * "Only create a module" no longer runs the STL conversion on a file
+>   that renders nothing; command output in error messages is text,
+>   not `b'...'`.
+>
 > Tests: `python3 -m pytest tests/` (needs inkex 1.4; the STL checks
 > also need `openscad`). Install: `dev/install.sh` symlinks
 > `paths2openscad.inx` and `paths2openscad.py` into

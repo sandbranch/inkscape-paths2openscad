@@ -63,18 +63,18 @@
     <param type="description" name="spacer"><!-- --></param>
 
     <!-- CAUTION: keep this command in sync with the default INX_SCADVIEW in paths2openscad.py -->
-    <param type="string" name="scadviewcmd" gui-text="Ansicht mit OpenSCAD: " xml:lang="de">openscad '{NAME}.scad'</param>
+    <param type="string" name="scadviewcmd" gui-text="Ansicht mit OpenSCAD: " xml:lang="de">openscad "{NAME}.scad"</param>
     <param type="description" name="scadviewcmd_help" xml:lang="de">Wird nur gestartet, falls kein Kommando gleichen Namens bereits läuft. Wird nicht-blockierend gestarted. Ein laufendes OpenSCAD greift geänderte Datei-Inhalte automatisch auf.</param>
-    <param type="description" name="scadviewcmd_default_linux" xml:lang="de">Linux: openscad '{NAME}.scad'</param>
+    <param type="description" name="scadviewcmd_default_linux" xml:lang="de">Linux: openscad "{NAME}.scad"</param>
     <param type="description" name="spacer"><!-- --></param>
 
     <!-- CAUTION: keep this command in sync with the default INX_SCAD2STL in paths2openscad.py -->
-    <param type="string" name="scad2stlcmd" gui-text="Nach STL umwandeln: " xml:lang="de">openscad '{NAME}.scad' -o '{NAME}.stl'</param>
+    <param type="string" name="scad2stlcmd" gui-text="Nach STL umwandeln: " xml:lang="de">openscad "{NAME}.scad" --export-format binstl -o "{NAME}.stl"</param>
     <param type="description" name="stlpostcmd_help" xml:lang="de">Wird automatisch ausgeführt, wenn STL Nachbearbeitung angefordert ist.</param>
     <param type="description" name="spacer"><!-- --></param>
 
     <!-- CAUTION: keep this command in sync with the default INX_STL_POSTPROCESSING in paths2openscad.py -->
-    <param type="string" name="stlpostcmd" gui-text="STL Nachbearbeitung: " xml:lang="de">cura '{NAME}.stl' &amp;</param>
+    <param type="string" name="stlpostcmd" gui-text="STL Nachbearbeitung: " xml:lang="de">cura "{NAME}.stl" &amp;</param>
     <param type="description" name="stlpostcmd_help" xml:lang="de">Ein '&amp;' kann angehängt werden, um nicht-blockierend zu starten.</param>
     <param type="description" name="spacer"><!-- --></param>
   </page>
